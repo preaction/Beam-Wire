@@ -161,6 +161,25 @@ sub _build_services {
     return $services;
 }
 
+=attr parent
+
+The L<container|/> that created this one, if any. Set automatically when a
+Beam::Wire service is built by another container, and used to look up
+services that the inner container does not define itself.
+
+See L<the discussion of outer references in issue
+#96|https://github.com/preaction/Beam-Wire/issues/96>.
+
+=cut
+
+has parent => (
+    is      => 'rw',
+    isa     => Maybe[InstanceOf['Beam::Wire']],
+    weaker => 1,
+    clearer => '_clear_parent',
+    default => sub { undef },
+);
+
 =attr meta_prefix
 
 The character that begins a meta-property inside of a service's C<args>. This
@@ -253,6 +272,22 @@ sub get {
         ; printf STDERR 'Service "%s" does not exist. Creating.' . "\n", $name if DEBUG;
 
         my $config_ref = $self->get_config($name);
+
+        # 2026-12-31 Joy Ziteng https://github.com/preaction/Beam-Wire
+        # Issue #96: fall back to the parent container for names this one does
+        # not define, so an included file can refer to a service that lives
+        # outside it. A name defined locally always wins, and the returned
+        # service is cached here as well so that repeated lookups do not walk
+        # the chain again.
+        my $outer = $config_ref ? undef : $self->parent;
+        if ($outer) {
+            my $service = eval { $outer->get( $name ) };
+            if ( !$@ && defined $service ) {
+                $self->services->{$name} = $service;
+                return $service;
+            }
+        }
+
         unless ( $config_ref ) {
             Beam::Wire::Exception::NotFound->throw(
                 name => $name,
@@ -330,7 +365,15 @@ sub set {
         return $self->get( $container_name )->set( $service_name, $service );
     }
     $self->services->{$name} = $service;
-    return;
+    # 2026-12-31 Joy Ziteng https://github.com/preaction/Beam-Wire
+    # Issue #96: the comment there ends with "but `set()` returns `undef` and
+    # therefore doesn't allow chaining:-". Returning the container instead of
+    # nothing makes the documented one-liner work —
+    #     $w->get('inner')->set( outer => $w )->get('metric-target')
+    # — and is backwards compatible: no test or documented behaviour in this
+    # repository depends on set() returning undef, and callers that ignore the
+    # return value are unaffected.
+    return $self;
 }
 
 =method get_config
@@ -627,6 +670,20 @@ sub create_service {
             push @args, name => $name, container => $self;
         }
         $service = $service_info{class}->$method( @args );
+    }
+
+    # 2026-12-31 Joy Ziteng https://github.com/preaction/Beam-Wire
+    # Issue #96: an inner container could not reach a service that only the
+    # outer container defines, so a $ref in an included file had to be
+    # rewritten as an explicit "outer/name" qualified reference — and that
+    # only worked once the outer container had been injected as a named
+    # service by hand. Linking the built container to its creator lets the
+    # inner container fall back to the outer one for names it does not
+    # define, which is what "$ref: localtime" in inner.yml means to anyone
+    # reading it. Only Beam::Wire services get a parent, and the link is weak
+    # so that an inner container does not keep its creator alive.
+    if ( blessed $service && $service->isa( 'Beam::Wire' ) && !$service->parent ) {
+        $service->parent( $self );
     }
 
     if ( $service_info{on} ) {
