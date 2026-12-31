@@ -1,0 +1,7 @@
+clock:
+    class: BeamWireTest::Clock
+
+inner:
+    class: Beam::Wire
+    args:
+        file: outer_ref_inner.yml

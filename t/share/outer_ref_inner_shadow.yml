@@ -1,0 +1,7 @@
+clock:
+    class: BeamWireTest::LocalClock
+
+metric-target:
+    class: BeamWireTest::Target
+    args:
+        when: { $ref: clock }
